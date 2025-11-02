@@ -1,0 +1,251 @@
+# Base Crypto Network — GitHub proje şablonu
+
+Bu doküman, bir **başlangıç düzeyinde (starter)** base kripto ağı (P2P düğüm + basit blok üretimi/propagasyonu) için GitHub deposu iskeleti ve temel kaynak kod örneklerini içerir. Hedef: hızlıca bir repo başlatıp yerel olarak çalıştırabilmeniz.
+
+---
+
+## Dosya yapısı (özet)
+
+```
+base-crypto-network/
+├─ .github/workflows/ci.yml
+├─ LICENSE
+├─ README.md
+├─ .gitignore
+├─ Cargo.toml
+├─ src/
+│  └─ main.rs
+├─ scripts/
+│  └─ start_node.sh
+└─ docs/
+   └─ architecture.md
+```
+
+---
+
+## README.md (kısa)
+
+````markdown
+# Base Crypto Network (starter)
+
+Bu repo, Rust + libp2p kullanarak basit bir P2P düğümü ve çok basit blok yayılımı mekanizması içerir.
+
+## Gereksinimler
+- Rust (stable)
+- cargo
+- Optional: `openssl`/`pkg-config` (OS'e göre değişebilir)
+
+## Nasıl çalıştırılır
+
+1. Klonla:
+
+```bash
+git clone <your-repo-url>
+cd base-crypto-network
+````
+
+2. Bağımlılıkları derleyip çalıştır:
+
+```bash
+cargo run --release -- --port 4000
+```
+
+3. İkinci bir düğüm çalıştırmak için başka bir port verin:
+
+```bash
+cargo run --release -- --port 4001 --peer /ip4/127.0.0.1/tcp/4000/p2p/<PEER_ID>
+```
+
+## Nasıl GitHub'a yüklersiniz
+
+```bash
+git init
+git add .
+git commit -m "Initial commit: base crypto network starter"
+git branch -M main
+git remote add origin <git-url>
+git push -u origin main
+```
+
+```
+```
+
+```
+```
+
+```
+```
+
+```
+```
+
+```
+```
+
+```
+```
+
+(README dosyası daha ayrıntılı hata ayıklama, yapılandırma ve geliştirme notları eklenebilir.)
+
+````
+
+---
+
+## Cargo.toml
+
+```toml
+[package]
+name = "base_crypto_network"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libp2p = { version = "0.47", features = ["tcp-tokio", "dns-tokio", "websocket"] }
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+futures = "0.3"
+log = "0.4"
+env_logger = "0.9"
+
+[profile.release]
+opt-level = 3
+````
+
+---
+
+## src/main.rs — Basit P2P düğümü (Rust + libp2p)
+
+```rust
+use futures::prelude::*;
+use libp2p::{identity, PeerId, Multiaddr};
+use libp2p::swarm::{Swarm, SwarmBuilder};
+use libp2p::tcp::TokioTcpConfig;
+use libp2p::core::upgrade;
+use libp2p::noise;
+use libp2p::yamux;
+use libp2p::Transport;
+use std::error::Error;
+use tokio::io::{self};
+use std::env;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    env_logger::init();
+
+    // Keypair ve peer id
+    let id_keys = identity::Keypair::generate_ed25519();
+    let peer_id = PeerId::from(id_keys.public());
+    println!("Local peer id: {:?}", peer_id);
+
+    // Transport: TCP + Noise + Yamux
+    let transport = TokioTcpConfig::new()
+        .nodelay(true)
+        .upgrade(upgrade::Version::V1)
+        .authenticate(noise::NoiseAuthenticated::xx(&id_keys).unwrap())
+        .multiplex(yamux::YamuxConfig::default())
+        .boxed();
+
+    // Basit bir behaviour yok — şimdilik boş bir Swarm oluşturuyoruz.
+    use libp2p::swarm::behaviour::Behaviour;
+    #[derive(Behaviour)]
+    #[behaviour(out_event = "MyEvent")]
+    struct MyBehaviour {}
+
+    enum MyEvent {}
+
+    let behaviour = MyBehaviour {};
+
+    let mut swarm = SwarmBuilder::new(transport, behaviour, peer_id)
+        .executor(Box::new(|fut| { tokio::spawn(fut); }))
+        .build();
+
+    // Komut satırından port
+    let port: u16 = env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(4000);
+    let listen_addr: Multiaddr = format!("/ip4/0.0.0.0/tcp/{}", port).parse()?;
+    Swarm::listen_on(&mut swarm, listen_addr)?;
+
+    // Basit event loop: swarm olaylarını print'le
+    loop {
+        tokio::select! {
+            event = swarm.next() => {
+                if let Some(ev) = event {
+                    println!("Swarm event: {:?}", ev);
+                }
+            }
+        }
+    }
+}
+```
+
+> Not: Bu örnek minimaldir — pratik bir ağ için message protocol (gelişmiş behaviour), block/tx veri yapıları, mempool, consensus, storage (RocksDB/ sled), ve testler eklemeniz gerekir.
+
+---
+
+## scripts/start_node.sh
+
+```bash
+#!/usr/bin/env bash
+set -e
+PORT=${1:-4000}
+cargo run --release -- $PORT
+```
+
+---
+
+## .github/workflows/ci.yml
+
+```yaml
+name: CI
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+          override: true
+      - name: Build
+        run: cargo build --release
+      - name: Run tests
+        run: cargo test --all
+```
+
+---
+
+## docs/architecture.md (özet)
+
+```markdown
+# Mimari (özet)
+
+- **P2P layer:** libp2p (peer discovery / transport / pubsub)
+- **Network protocol:** basit pubsub veya custom request/response protokolü
+- **Block & Tx:** serde ile biçimlendirilmiş JSON ya da CBOR
+- **Storage:** sled/rocksdb
+- **Consensus:** başlangıç için "naive" leader rotation (örnek); daha sonra PoA/PoS/PoW gibi
+```
+
+---
+
+## Geliştirme notları / takip edilecek adımlar
+
+* Peer discovery (mDNS / DHT)
+* Basit pubsub tabanlı block broadcast
+* Blok imzalama ve doğrulama
+* Local storage (persist)
+* Testler: birden çok düğüm entegrasyon testleri
+
+---
+
+## Lisans
+
+MIT — `LICENSE` dosyası ile birlikte gelir.
+
+---
+
+> Bu doküman, depoya direkt yapıştırılabilecek bir başlangıç şablonudur. İsterseniz dili (Rust → Go / TypeScript), consensus türünü (PoA / PoS / PoW) veya ek özellikleri (wallet, explorer, SDK) değiştirebilirim.
